@@ -1,78 +1,94 @@
-/**
- * WhatsApp Group Contact Extractor
- * Automatically scrolls and extracts members from the WhatsApp Web group modal.
- */
+(() => {
+    const rowSelector = '[data-testid="cell-frame-container"]';
+    const dialogs = [...document.querySelectorAll('div[role="dialog"]')]
+        .filter(dialog => dialog.querySelector(rowSelector) && dialog.getClientRects().length);
+    if (dialogs.length !== 1) {
+        throw new Error("Open just the Search members dialog and wait for members to appear.");
+    }
+    const dialog = dialogs[0];
+    const subject = document.querySelector('span[data-testid~="group-info-drawer-subject-input-read-only"]');
+    const groupName = subject?.textContent.trim()
+        .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "-")
+        .replace(/\s+/g, " ").replace(/[. ]+$/, "");
+    if (!groupName) console.warn("Group name unavailable; using whatsapp_group_contacts.csv.");
+    const filename = `${groupName || "whatsapp_group_contacts"}.csv`;
+    let list = dialog.querySelector(rowSelector).parentElement;
+    while (list !== dialog && !/(auto|scroll)/.test(getComputedStyle(list).overflowY)) {
+        list = list.parentElement;
+    }
 
-let collectedData = new Map(); 
-console.log("%c Auto-Collector initialized! Hands off the mouse...", "color: green; font-size: 16px; font-weight: bold;");
-
-let noNewContactsCount = 0;
-let maxRetries = 40; 
-
-let dialog = document.querySelector('div[role="dialog"]');
-let scrollableContainer = Array.from(dialog.querySelectorAll('div')).find(el => {
-    let style = window.getComputedStyle(el);
-    return (style.overflowY === 'scroll' || style.overflowY === 'auto') && el.scrollHeight > el.clientHeight;
-});
-
-if (!scrollableContainer) {
-    console.log("%c Error: Could not find the scrollable list. Please ensure the 'Search members' modal is open.", "color: red;");
-} else {
-    let collector = setInterval(() => {
-        let elements = dialog.querySelectorAll('span[dir="auto"]');
-        let addedThisTick = 0;
-        
-        let recentName = "Unknown";
-        elements.forEach(el => {
-            let text = el.innerText.trim();
-            
-            if(text.length > 2 && text !== "admin" && text !== "Group admin" && text !== "Search contacts") {
-                if (/^\+?\d[\d\s-]{8,}$/.test(text)) {
-                    if (!collectedData.has(text)) {
-                        collectedData.set(text, recentName);
-                        addedThisTick++;
-                    }
-                    recentName = "Unknown"; 
-                } else {
-                    recentName = text;
-                }
+    const contacts = new Map();
+    const phone = /^\+?\d[\d\s()-]{7,}\d$/;
+    const clean = text => text.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+    function collect() {
+        for (const row of dialog.querySelectorAll(rowSelector)) {
+            const title = row.querySelector('[data-testid="cell-frame-title"]');
+            const name = title?.querySelector("span[title]")?.title.trim()
+                || title?.querySelector('span[dir="auto"]')?.innerText.trim() || "";
+            const secondary = row.querySelector('[data-testid="cell-frame-secondary"]');
+            const candidates = secondary?.querySelectorAll('[aria-colindex="1"] span[dir="auto"]');
+            const spans = candidates?.length ? candidates : row.querySelectorAll('span[dir="auto"]');
+            const number = [...spans].map(span => clean(span.innerText))
+                .find(text => phone.test(text)) || (phone.test(clean(name)) ? clean(name) : "");
+            if (!number) continue;
+            const key = number.replace(/\D/g, "");
+            const previous = contacts.get(key);
+            const isAdmin = !!row.querySelector('[data-testid="group-admin-marker"]');
+            const display = phone.test(clean(name)) ? "" : name;
+            if (!previous || (!previous.name && display) ||
+                (display.startsWith("~") && !previous.name.startsWith("~"))) {
+                contacts.set(key, { name: display, number, isAdmin: isAdmin || !!previous?.isAdmin });
+            } else if (isAdmin) {
+                previous.isAdmin = true;
             }
-        });
-        
-        if(addedThisTick > 0) {
-            console.log(`Collected ${collectedData.size} unique numbers...`);
-            noNewContactsCount = 0; 
-        } else {
-            noNewContactsCount++;
-            console.log(`Waiting for server pagination... (${noNewContactsCount}/${maxRetries})`);
         }
+    }
 
-        // Move scrollbar and dispatch event to wake up React's Virtual DOM
-        scrollableContainer.scrollTop += 250;
-        scrollableContainer.dispatchEvent(new Event('scroll', { bubbles: true }));
-
-        if (noNewContactsCount >= maxRetries) {
-            clearInterval(collector);
-            console.log("%c Reached the bottom. Generating CSV...", "color: blue; font-size: 14px; font-weight: bold;");
-            downloadContacts();
+    function download() {
+        if (!contacts.size) throw new Error("No phone numbers found. No CSV was created.");
+        const quote = value => `"${value.replace(/"/g, '""')}"`;
+        const lines = ["Name,Phone Number,isadmin"];
+        for (const { name, number, isAdmin } of contacts.values()) {
+            const safeName = /^[\s\u200e\u200f]*[=+@-]/.test(name) ? "'" + name : name;
+            lines.push(`${quote(safeName || "Unknown")},${quote(number)},${isAdmin}`);
         }
-    }, 500); 
-}
+        const blob = new Blob(["\uFEFF", lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        console.log(`Requested CSV download for ${contacts.size} contacts.`);
+    }
 
-window.downloadContacts = function() {
-    let csvContent = "Name,Phone Number\n";
-    
-    collectedData.forEach((name, number) => {
-        let safeName = name.replace(/,/g, ''); 
-        csvContent += `${safeName},${number}\n`;
-    });
-    
-    let blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    let link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.setAttribute("download", "whatsapp_group_contacts.csv");
-    
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link); 
-}
+    list.scrollTop = 0;
+    let idle = 0;
+    let stalled = 0;
+    const timer = setInterval(() => {
+        if (!dialog.isConnected || !list.isConnected || !dialog.getClientRects().length) {
+            clearInterval(timer);
+            console.warn("Member list closed. Export cancelled.");
+            return;
+        }
+        const before = contacts.size;
+        collect();
+        const top = list.scrollTop;
+        const bottom = top + list.clientHeight >= list.scrollHeight - 1;
+        idle = bottom && contacts.size === before ? idle + 1 : 0;
+        if (idle >= 6) {
+            clearInterval(timer);
+            download();
+            return;
+        }
+        if (!bottom) {
+            list.scrollTop += Math.max(1, Math.floor(list.clientHeight * 0.75));
+            stalled = list.scrollTop === top ? stalled + 1 : 0;
+            if (stalled >= 10) {
+                clearInterval(timer);
+                console.error("Could not scroll the member list. Export cancelled.");
+            }
+        }
+    }, 500);
+})();
