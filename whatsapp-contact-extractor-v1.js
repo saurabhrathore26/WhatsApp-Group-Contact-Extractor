@@ -77,7 +77,7 @@
         const top = list.scrollTop;
         const bottom = top + list.clientHeight >= list.scrollHeight - 1;
         idle = bottom && contacts.size === before ? idle + 1 : 0;
-        if (idle >= 40) {
+        if (idle >= 6) {
             clearInterval(timer);
             download();
             return;
